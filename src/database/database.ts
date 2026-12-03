@@ -22,6 +22,7 @@ fs.mkdirSync(databaseDirectory, { recursive: true });
 // Abre a conexão com o SQLite.
 // Se o arquivo não existir, ele será criado automaticamente.
 const db = new DatabaseSync(absolutePath);
+db.exec("PRAGMA foreign_keys = ON;");
 
 // Disponibiliza a conexão para outros arquivos do projeto.
 export default db;

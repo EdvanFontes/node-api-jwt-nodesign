@@ -1,3 +1,4 @@
+
 import { Request, Response } from "express";
 import bcrypt from "bcrypt";
 import db from "../database/database";
@@ -9,37 +10,47 @@ const SALT_ROUNDS = 10;
 /**
  * Realiza o cadastro público de um usuário.
  *
- * Recebe nome, e-mail e senha.
- * Valida os dados e salva o usuário no SQLite.
+ * Recebe nome, sobrenome, username, e-mail e senha.
+ * Todo cadastro público recebe automaticamente o papel "user".
  */
 export async function register(
   req: Request,
   res: Response
 ): Promise<void> {
+  const {
+    firstName,
+    lastName,
+    username,
+    email,
+    password
+  } = req.body ?? {};
 
-  // 1. Obtém os dados enviados no corpo da requisição.
-  const { name, email, password } = req.body ?? {};
-
-  // 2. Verifica se os dados obrigatórios são válidos.
+  // 1. Valida os campos obrigatórios.
   if (
-    typeof name !== "string" ||
+    typeof firstName !== "string" ||
+    typeof lastName !== "string" ||
+    typeof username !== "string" ||
     typeof email !== "string" ||
     typeof password !== "string" ||
-    !name.trim() ||
+    !firstName.trim() ||
+    !lastName.trim() ||
+    !username.trim() ||
     !email.trim() ||
     !password
   ) {
     res.status(400).json({
-      message: "Nome, e-mail e senha são obrigatórios."
+      message: "Nome, sobrenome, username, e-mail e senha são obrigatórios."
     });
     return;
   }
 
-  // 3. Remove espaços desnecessários.
-  const normalizedName = name.trim();
+  // 2. Normaliza os dados recebidos.
+  const normalizedFirstName = firstName.trim();
+  const normalizedLastName = lastName.trim();
+  const normalizedUsername = username.trim().toLowerCase();
   const normalizedEmail = email.trim().toLowerCase();
 
-  // 4. Valida o formato básico do e-mail.
+  // 3. Valida o formato básico do e-mail.
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
   if (!emailRegex.test(normalizedEmail)) {
@@ -49,7 +60,7 @@ export async function register(
     return;
   }
 
-  // 5. Verifica o tamanho mínimo da senha.
+  // 4. Verifica o tamanho mínimo da senha.
   if (password.length < 8) {
     res.status(400).json({
       message: "A senha deve ter pelo menos 8 caracteres."
@@ -58,76 +69,83 @@ export async function register(
   }
 
   try {
-
-    // 6. Consulta se o e-mail já existe no banco.
-    // O parâmetro ? evita concatenar dados diretamente no SQL.
-    const existingUser = db.prepare(
-      "SELECT id FROM users WHERE email = ?"
-    ).get(normalizedEmail);
+    // 5. Verifica se o username ou e-mail já estão cadastrados.
+    const existingUser = db.prepare(`
+      SELECT id
+      FROM users
+      WHERE username = ? OR email = ?
+    `).get(
+      normalizedUsername,
+      normalizedEmail
+    );
 
     if (existingUser) {
       res.status(409).json({
-        message: "E-mail já cadastrado."
+        message: "Username ou e-mail já cadastrado."
       });
       return;
     }
 
-    // 7. Transforma a senha em um hash usando bcrypt.
+    // 6. Protege a senha utilizando bcrypt.
     const passwordHash = await bcrypt.hash(
       password,
       SALT_ROUNDS
     );
 
-    // 8. Insere o usuário no banco de dados.
-    // O papel é definido pelo backend, nunca pelo cliente.
+    // 7. Cadastra o usuário.
+    // O papel é definido exclusivamente pelo backend.
     const result = db.prepare(`
-      INSERT INTO users (name, email, password_hash, role)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO users (
+        first_name,
+        last_name,
+        username,
+        email,
+        password_hash,
+        role
+      )
+      VALUES (?, ?, ?, ?, ?, ?)
     `).run(
-      normalizedName,
+      normalizedFirstName,
+      normalizedLastName,
+      normalizedUsername,
       normalizedEmail,
       passwordHash,
       "user"
     );
 
-    // 9. Retorna os dados públicos do usuário criado.
-    // A senha e o hash não são incluídos na resposta.
+    // 8. Retorna os dados públicos do usuário.
     res.status(201).json({
       message: "Usuário cadastrado com sucesso.",
       user: {
         id: Number(result.lastInsertRowid),
-        name: normalizedName,
+        firstName: normalizedFirstName,
+        lastName: normalizedLastName,
+        username: normalizedUsername,
         email: normalizedEmail,
         role: "user"
       }
     });
 
   } catch (error) {
-
-    // 10. Trata a possibilidade de um cadastro concorrente
-    // ter utilizado o mesmo e-mail.
+    // Trata conflitos de cadastro.
     if (
       error instanceof Error &&
       error.message.includes("UNIQUE constraint failed")
     ) {
       res.status(409).json({
-        message: "E-mail já cadastrado."
+        message: "Username ou e-mail já cadastrado."
       });
       return;
     }
 
-    // Não enviamos detalhes internos do erro ao cliente.
     res.status(500).json({
       message: "Erro interno ao cadastrar usuário."
     });
   }
 }
 
-
 /**
- * Representa os dados necessários para realizar o login.
- *
- * Não precisamos carregar todos os campos da tabela users.
+ * Representa os dados necessários para o login.
  */
 type LoginUser = {
   id: number;
@@ -137,114 +155,120 @@ type LoginUser = {
 /**
  * Realiza a autenticação de um usuário.
  *
- * Recebe e-mail e senha, verifica as credenciais
- * e gera um token JWT quando elas são válidas.
+ * Aceita username ou e-mail e verifica a senha
+ * antes de gerar o token JWT.
  */
 export async function login(
   req: Request,
   res: Response
 ): Promise<void> {
-  // 1. Recebe os dados enviados pelo cliente.
-  const { email, password } = req.body ?? {};
+  // Aceita identifier, username ou email.
+  const identifier =
+    req.body?.identifier ??
+    req.body?.username ??
+    req.body?.email;
 
-  // 2. Verifica se os dados obrigatórios foram enviados.
+  const { password } = req.body ?? {};
+
+  // 1. Valida os dados recebidos.
   if (
-    typeof email !== "string" ||
-    !email.trim() ||
+    typeof identifier !== "string" ||
+    !identifier.trim() ||
     typeof password !== "string" ||
     !password
   ) {
     res.status(400).json({
-      message: "E-mail e senha são obrigatórios"
+      message: "Nome de usuário ou e-mail e senha são obrigatórios."
     });
     return;
   }
 
-  // 3. Obtém o segredo e o prazo de validade do JWT.
+  // 2. Normaliza a identificação.
+  const normalizedIdentifier = identifier.trim().toLowerCase();
+
+  // 3. Obtém a configuração do JWT.
   const jwtSecret = process.env.JWT_SECRET;
-  const jwtExpiresIn = process.env.JWT_EXPIRES_IN;
+  const jwtExpiresIn = process.env.JWT_EXPIRES_IN || "1h";
 
-  // Sem o segredo, não é seguro gerar um token.
-  if (!jwtSecret || !jwtExpiresIn) {
+  if (!jwtSecret) {
     res.status(500).json({
-      message: "Erro de configuração do servidor"
+      message: "Erro de configuração do servidor."
     });
     return;
   }
 
-  // 4. Consulta o banco de dados pelo e-mail informado.
-  // O símbolo ? indica um parâmetro SQL.
-  // Isso evita concatenar dados do usuário na consulta.
+  // 4. Busca o usuário por username ou e-mail.
   const sql = `
     SELECT id, password_hash
     FROM users
-    WHERE email = ?
+    WHERE username = ? COLLATE NOCASE
+       OR email = ? COLLATE NOCASE
   `;
 
   let user: LoginUser | undefined;
 
   try {
-    user = db.prepare(sql).get(email.trim()) as LoginUser | undefined;
+    user = db.prepare(sql).get(
+      normalizedIdentifier,
+      normalizedIdentifier
+    ) as LoginUser | undefined;
+
   } catch {
     res.status(500).json({
-      message: "Erro interno do servidor"
+      message: "Erro interno do servidor."
     });
     return;
   }
 
-  // 5. Verifica se o usuário foi encontrado.
-  // A mesma mensagem será usada para senha incorreta.
+  // 5. Verifica se o usuário existe.
   if (!user) {
     res.status(401).json({
-      message: "E-mail ou senha inválidos"
+      message: "Nome de usuário/e-mail ou senha inválidos."
     });
     return;
   }
 
   try {
-    // 6. Compara a senha recebida com o hash armazenado.
+    // 6. Compara a senha com o hash armazenado.
     const validPassword = await bcrypt.compare(
       password,
       user.password_hash
     );
 
-    // 7. Rejeita a tentativa se a senha estiver incorreta.
     if (!validPassword) {
       res.status(401).json({
-        message: "E-mail ou senha inválidos"
+        message: "Nome de usuário/e-mail ou senha inválidos."
       });
       return;
     }
 
-    // 8. Define o conteúdo do token.
-    // Incluímos somente o identificador do usuário.
+    // 7. Define o conteúdo do token.
     const payload = {
       id: user.id
     };
 
-    // 9. Configura o prazo de expiração.
+    // 8. Configura a validade e o algoritmo.
     const options: SignOptions = {
       expiresIn: jwtExpiresIn as SignOptions["expiresIn"],
       algorithm: "HS256"
     };
 
-    // 10. Gera o JWT assinado com o segredo do servidor.
+    // 9. Gera o JWT.
     const token = jwt.sign(
       payload,
       jwtSecret,
       options
     );
 
-    // 11. Retorna o token ao cliente.
-    // Não enviamos a senha nem o hash.
+    // 10. Retorna o token.
     res.status(200).json({
-      message: "Login realizado com sucesso",
+      message: "Login realizado com sucesso.",
       token
     });
+
   } catch {
-    // Evita expor detalhes técnicos ao cliente.
     res.status(500).json({
-      message: "Erro interno do servidor"
+      message: "Erro interno do servidor."
     });
   }
 }

@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import path from "node:path";
 
 // Importa as rotas de teste.
 import testRoutes from "./routes/testRoutes";
@@ -32,6 +33,12 @@ app.use(cors({
  * no corpo das requisições HTTP.
  */
 app.use(express.json());
+
+// Disponibiliza as imagens armazenadas no servidor.
+app.use(
+  "/uploads",
+  express.static(path.resolve(__dirname, "../uploads"))
+);
 
 /**
  * Registra as rotas de teste.

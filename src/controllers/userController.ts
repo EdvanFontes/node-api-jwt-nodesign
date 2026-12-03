@@ -2,7 +2,9 @@ import { Request, Response } from "express";
 import  db from "../database/database";
 import { AuthenticatedRequest } from "../middlewares/authMiddleware";
 import bcrypt from "bcrypt";
-
+import fs from "node:fs/promises";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 /**
  * GET /api/users/me
@@ -13,7 +15,6 @@ export async function getMe(
   req: AuthenticatedRequest,
   res: Response
 ): Promise<void> {
-  // O ID foi obtido do JWT pelo middleware.
   const userId = req.user?.id;
 
   if (!userId) {
@@ -24,11 +25,22 @@ export async function getMe(
   }
 
   try {
-    // Consulta somente os dados que podem ser retornados.
-    // O password_hash não é incluído no SELECT.
-    const user = db.prepare(
-      "SELECT id, name, email, role, created_at, updated_at FROM users WHERE id = ?"
-    ).get(userId) as { id: number; name: string; email: string; role: string; created_at: string; updated_at: string } | undefined;
+    const user = db.prepare(`
+      SELECT
+        id,
+        first_name AS firstName,
+        last_name AS lastName,
+        username,
+        email,
+        role,
+        bio,
+        profile_photo AS profilePhoto,
+        neurodivergent,
+        created_at,
+        updated_at
+      FROM users
+      WHERE id = ?
+    `).get(userId);
 
     if (!user) {
       res.status(404).json({
@@ -37,10 +49,9 @@ export async function getMe(
       return;
     }
 
-    // Retorna os dados em JSON.
     res.status(200).json(user);
   } catch (error) {
-    console.error("Erro ao consultar a própria conta");
+    console.error("Erro ao consultar a própria conta:", error);
 
     res.status(500).json({
       message: "Erro interno do servidor",
@@ -52,14 +63,12 @@ export async function getMe(
 /**
  * PUT /api/users/me
  *
- * Permite atualizar os dados da própria conta.
- * O papel do usuário não pode ser alterado.
+ * Permite atualizar o perfil da própria conta.
  */
 export async function updateMe(
   req: AuthenticatedRequest,
   res: Response
 ): Promise<void> {
-  // Identifica o usuário pelo JWT validado.
   const userId = req.user?.id;
 
   if (!userId) {
@@ -69,40 +78,18 @@ export async function updateMe(
     return;
   }
 
-  // Recebe os dados enviados pelo cliente.
-  const { name, email, password } = req.body;
+  const body = req.body ?? {};
+  const { username, bio, neurodivergent, password } = body;
 
-  // Verifica os campos obrigatórios e seus tipos.
-  if (
-    typeof name !== "string" ||
-    !name.trim() ||
-    typeof email !== "string" ||
-    !email.trim()
-  ) {
-    res.status(400).json({
-      message: "Nome e e-mail são obrigatórios",
-    });
-    return;
-  }
+  // Somente estes campos podem ser enviados.
+  const allowedFields = [
+    "username",
+    "bio",
+    "neurodivergent",
+    "password",
+  ];
 
-  const normalizedName = name.trim();
-  const normalizedEmail = email.trim().toLowerCase();
-
-  // Validação simples do formato do e-mail.
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-  if (!emailRegex.test(normalizedEmail)) {
-    res.status(400).json({
-      message: "E-mail inválido",
-    });
-    return;
-  }
-
-  // Impede que campos não autorizados sejam atualizados.
-  // Não aceitamos role nem outros campos extras.
-  const allowedFields = ["name", "email", "password"];
-
-  const hasInvalidFields = Object.keys(req.body).some(
+  const hasInvalidFields = Object.keys(body).some(
     (field) => !allowedFields.includes(field)
   );
 
@@ -113,7 +100,50 @@ export async function updateMe(
     return;
   }
 
-  // A senha é opcional, mas precisa ser válida se enviada.
+  if (Object.keys(body).length === 0) {
+    res.status(400).json({
+      message: "Informe pelo menos um campo para atualizar",
+    });
+    return;
+  }
+
+  // Valida username.
+  let normalizedUsername: string | undefined;
+
+  if (username !== undefined) {
+    if (
+      typeof username !== "string" ||
+      !username.trim()
+    ) {
+      res.status(400).json({
+        message: "Nome de usuário inválido",
+      });
+      return;
+    }
+
+    normalizedUsername = username.trim().toLowerCase();
+  }
+
+  // Valida bio. Uma string vazia é permitida.
+  if (bio !== undefined && typeof bio !== "string") {
+    res.status(400).json({
+      message: "A biografia deve ser um texto",
+    });
+    return;
+  }
+
+  // Valida indicador de neurodivergência.
+  if (
+    neurodivergent !== undefined &&
+    typeof neurodivergent !== "boolean"
+  ) {
+    res.status(400).json({
+      message: "O indicador de neurodivergência deve ser verdadeiro ou falso",
+    });
+    return;
+  }
+
+  // Valida senha.
   if (
     password !== undefined &&
     (typeof password !== "string" || password.length < 8)
@@ -125,7 +155,6 @@ export async function updateMe(
   }
 
   try {
-    // Verifica se a conta ainda existe.
     const existingUser = db.prepare(
       "SELECT id FROM users WHERE id = ?"
     ).get(userId);
@@ -137,66 +166,93 @@ export async function updateMe(
       return;
     }
 
-    // Verifica se o e-mail pertence a outra conta.
-    const emailOwner = db.prepare(
-      "SELECT id FROM users WHERE email = ? AND id != ?"
-    ).get(normalizedEmail, userId);
+    // Impede usernames duplicados.
+    if (normalizedUsername !== undefined) {
+      const usernameOwner = db.prepare(
+        "SELECT id FROM users WHERE username = ? AND id != ?"
+      ).get(normalizedUsername, userId);
 
-    if (emailOwner) {
-      res.status(409).json({
-        message: "E-mail já cadastrado",
-      });
-      return;
+      if (usernameOwner) {
+        res.status(409).json({
+          message: "Nome de usuário já cadastrado",
+        });
+        return;
+      }
+    }
+
+    const updates: string[] = [];
+    const values: (string | number)[] = [];
+
+    if (normalizedUsername !== undefined) {
+      updates.push("username = ?");
+      values.push(normalizedUsername);
+    }
+
+    if (bio !== undefined) {
+      updates.push("bio = ?");
+      values.push(bio.trim());
+    }
+
+    if (neurodivergent !== undefined) {
+      updates.push("neurodivergent = ?");
+      values.push(neurodivergent ? 1 : 0);
     }
 
     if (password !== undefined) {
-      // Gera um novo hash quando a senha é alterada.
-      // O custo 10 é adequado como exemplo didático inicial.
       const passwordHash = await bcrypt.hash(password, 10);
-
-      db.prepare(
-        `UPDATE users
-         SET name = ?, email = ?, password_hash = ?,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?`
-      ).run(normalizedName, normalizedEmail, passwordHash, userId);
-    } else {
-      // Atualiza somente nome e e-mail.
-      db.prepare(
-        `UPDATE users
-         SET name = ?, email = ?,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?`
-      ).run(normalizedName, normalizedEmail, userId);
+      updates.push("password_hash = ?");
+      values.push(passwordHash);
     }
 
-    // Consulta os dados atualizados, sem o hash da senha.
-    const updatedUser = db.prepare(
-      `SELECT id, name, email, role, created_at, updated_at
-       FROM users
-       WHERE id = ?`
-    ).get(userId);
+    updates.push("updated_at = CURRENT_TIMESTAMP");
+    values.push(userId);
 
-    res.status(200).json(updatedUser);
+    db.prepare(
+      `UPDATE users
+       SET ${updates.join(", ")}
+       WHERE id = ?`
+    ).run(...values);
+
+    const updatedUser = db.prepare(`
+      SELECT
+        id,
+        first_name AS firstName,
+        last_name AS lastName,
+        username,
+        email,
+        role,
+        bio,
+        profile_photo AS profilePhoto,
+        neurodivergent,
+        created_at,
+        updated_at
+      FROM users
+      WHERE id = ?
+    `).get(userId);
+
+    res.status(200).json({
+      message: "Perfil atualizado com sucesso",
+      user: updatedUser,
+    });
   } catch (error) {
-    // O banco também protege a unicidade do e-mail.
     if (
       error instanceof Error &&
-      error.message.includes("SQLITE_CONSTRAINT_UNIQUE")
+      error.message.includes("UNIQUE constraint failed: users.username")
     ) {
       res.status(409).json({
-        message: "E-mail já cadastrado",
+        message: "Nome de usuário já cadastrado",
       });
       return;
     }
 
-    console.error("Erro ao atualizar a própria conta");
+    console.error("Erro ao atualizar o perfil:", error);
 
     res.status(500).json({
       message: "Erro interno do servidor",
     });
   }
 }
+
 
 
 /**
@@ -273,8 +329,9 @@ export async function listUsers(
   }
 }
 
+
 /**
- * Consulta um usuário pelo identificador.
+ * Consulta o perfil de um usuário pelo identificador.
  *
  * O ID será recebido como parâmetro da URL.
  * Exemplo: GET /api/users/2
@@ -290,32 +347,40 @@ export async function getUserById(
     // Verifica se o ID é um inteiro positivo.
     if (!Number.isSafeInteger(id) || id <= 0) {
       res.status(400).json({
-        message: 'ID inválido'
+        message: "ID inválido",
       });
       return;
     }
 
-    // Busca somente o usuário com o ID informado.
-    const user = db.prepare(
-      `SELECT id, name, email, role, created_at, updated_at
-       FROM users
-       WHERE id = ?`
-    ).get(id);
+    // Busca os dados públicos do perfil.
+    const user = db.prepare(`
+      SELECT
+        id,
+        first_name AS firstName,
+        last_name AS lastName,
+        username,
+        bio,
+        profile_photo AS profilePhoto,
+        neurodivergent
+      FROM users
+      WHERE id = ?
+    `).get(id);
 
     // Retorna 404 quando o usuário não existe.
     if (!user) {
       res.status(404).json({
-        message: 'Usuário não encontrado'
+        message: "Usuário não encontrado",
       });
       return;
     }
 
-    // Retorna os dados encontrados.
     res.status(200).json(user);
 
   } catch (error) {
+    console.error("Erro ao consultar perfil:", error);
+
     res.status(500).json({
-      message: 'Erro ao consultar usuário'
+      message: "Erro ao consultar perfil",
     });
   }
 }
@@ -460,6 +525,180 @@ export async function deleteUserById(
   } catch (error) {
     res.status(500).json({
       message: 'Erro ao excluir usuário'
+    });
+  }
+}
+
+
+/**
+ * POST /api/users/me/photo
+ *
+ * Envia ou substitui a foto de perfil do usuário autenticado.
+ */
+export async function uploadProfilePhoto(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const userId = req.user?.id;
+
+  if (!userId) {
+    res.status(401).json({
+      message: "Usuário não autenticado",
+    });
+    return;
+  }
+
+  if (!req.file) {
+    res.status(400).json({
+      message: "Nenhuma imagem foi enviada",
+    });
+    return;
+  }
+
+  const buffer = req.file.buffer;
+
+  // Verifica a assinatura real do arquivo.
+  const isJpeg =
+    buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff;
+
+  const isPng =
+    buffer.length >= 8 &&
+    buffer.subarray(0, 8).equals(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+
+  const isWebp =
+    buffer.length >= 12 &&
+    buffer.toString("ascii", 0, 4) === "RIFF" &&
+    buffer.toString("ascii", 8, 12) === "WEBP";
+
+  if (!isJpeg && !isPng && !isWebp) {
+    res.status(400).json({
+      message: "O arquivo enviado não é uma imagem JPG, PNG ou WEBP válida",
+    });
+    return;
+  }
+
+  const extension = isJpeg ? ".jpg" : isPng ? ".png" : ".webp";
+
+  const uploadDirectory = path.resolve(__dirname, "../../uploads");
+  const filename = `${randomUUID()}${extension}`;
+  const filePath = path.join(uploadDirectory, filename);
+  const photoUrl = `/uploads/${filename}`;
+
+  try {
+    const existingUser = db.prepare(
+      "SELECT profile_photo FROM users WHERE id = ?"
+    ).get(userId) as { profile_photo: string | null } | undefined;
+
+    if (!existingUser) {
+      res.status(404).json({
+        message: "Usuário não encontrado",
+      });
+      return;
+    }
+
+    // Cria a pasta caso ainda não exista.
+    await fs.mkdir(uploadDirectory, { recursive: true });
+
+    // Salva a nova imagem.
+    await fs.writeFile(filePath, buffer);
+
+    try {
+      // Atualiza o caminho da foto no banco.
+      db.prepare(
+        "UPDATE users SET profile_photo = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+      ).run(photoUrl, userId);
+    } catch (error) {
+      await fs.unlink(filePath).catch(() => {});
+      throw error;
+    }
+
+    // Remove a foto anterior, se existir.
+    const oldPhoto = existingUser.profile_photo;
+
+    if (oldPhoto?.startsWith("/uploads/")) {
+      const oldFilename = path.basename(oldPhoto);
+      const oldFilePath = path.join(uploadDirectory, oldFilename);
+
+      await fs.unlink(oldFilePath).catch(() => {});
+    }
+
+    res.status(200).json({
+      message: "Foto de perfil atualizada com sucesso",
+      profilePhoto: photoUrl,
+    });
+  } catch (error) {
+    console.error("Erro ao atualizar foto de perfil:", error);
+
+    res.status(500).json({
+      message: "Erro ao atualizar foto de perfil",
+    });
+  }
+}
+
+/**
+ * DELETE /api/users/me/photo
+ *
+ * Remove a foto de perfil do usuário autenticado.
+ */
+export async function deleteProfilePhoto(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const userId = req.user?.id;
+
+  if (!userId) {
+    res.status(401).json({
+      message: "Usuário não autenticado",
+    });
+    return;
+  }
+
+  try {
+    const user = db.prepare(
+      "SELECT profile_photo FROM users WHERE id = ?"
+    ).get(userId) as { profile_photo: string | null } | undefined;
+
+    if (!user) {
+      res.status(404).json({
+        message: "Usuário não encontrado",
+      });
+      return;
+    }
+
+    if (!user.profile_photo) {
+      res.status(404).json({
+        message: "O usuário não possui foto de perfil",
+      });
+      return;
+    }
+
+    // Remove a referência da foto no banco.
+    db.prepare(
+      "UPDATE users SET profile_photo = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+    ).run(userId);
+
+    // Remove o arquivo armazenado, se pertencer à pasta de uploads.
+    if (user.profile_photo.startsWith("/uploads/")) {
+      const uploadDirectory = path.resolve(__dirname, "../../uploads");
+      const filename = path.basename(user.profile_photo);
+      const filePath = path.join(uploadDirectory, filename);
+
+      await fs.unlink(filePath).catch(() => {});
+    }
+
+    res.status(200).json({
+      message: "Foto de perfil removida com sucesso",
+    });
+  } catch (error) {
+    console.error("Erro ao remover foto de perfil:", error);
+
+    res.status(500).json({
+      message: "Erro ao remover foto de perfil",
     });
   }
 }

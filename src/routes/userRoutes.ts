@@ -45,11 +45,10 @@ router.get(
   listUsers
 );
 
-// Consulta um usuário pelo ID.
+// Consulta o perfil de qualquer usuário autenticado pelo ID.
 router.get(
   '/:id',
   authMiddleware,
-  adminMiddleware,
   getUserById
 );
 
