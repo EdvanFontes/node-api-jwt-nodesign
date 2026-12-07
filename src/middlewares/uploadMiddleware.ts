@@ -1,5 +1,6 @@
 
 import multer from "multer";
+import type { RequestHandler } from "express";
 
 // Tipos de imagem permitidos.
 const allowedMimeTypes = [
@@ -10,16 +11,13 @@ const allowedMimeTypes = [
 
 // Configuração do recebimento de fotos.
 const upload = multer({
-  // Mantém o arquivo temporariamente na memória.
   storage: multer.memoryStorage(),
 
-  // Limita o tamanho a 5 MB.
   limits: {
     fileSize: 5 * 1024 * 1024,
     files: 1,
   },
 
-  // Verifica o tipo informado no envio.
   fileFilter: (_req, file, callback) => {
     if (!allowedMimeTypes.includes(file.mimetype)) {
       callback(new Error("Formato de imagem não permitido"));
@@ -30,5 +28,48 @@ const upload = multer({
   },
 });
 
-// Recebe somente um arquivo no campo "photo".
-export const profilePhotoUpload = upload.single("photo");
+// Cria um middleware de upload com tratamento de erros.
+function createPhotoUpload(): RequestHandler {
+  const uploadSinglePhoto = upload.single("photo");
+
+  return (req, res, next) => {
+    uploadSinglePhoto(req, res, (error: unknown) => {
+      if (!error) {
+        next();
+        return;
+      }
+
+      if (error instanceof multer.MulterError) {
+        if (error.code === "LIMIT_FILE_SIZE") {
+          res.status(413).json({
+            message: "A imagem não pode ultrapassar 5 MB",
+          });
+          return;
+        }
+
+        res.status(400).json({
+          message: "Erro no envio da imagem",
+        });
+        return;
+      }
+
+      if (
+        error instanceof Error &&
+        error.message === "Formato de imagem não permitido"
+      ) {
+        res.status(400).json({
+          message: "Formato de imagem não permitido",
+        });
+        return;
+      }
+
+      next(error);
+    });
+  };
+}
+
+// Upload de foto de perfil.
+export const profilePhotoUpload = createPhotoUpload();
+
+// Upload de foto de publicação.
+export const postPhotoUpload = createPhotoUpload();

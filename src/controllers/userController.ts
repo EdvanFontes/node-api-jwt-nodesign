@@ -6,6 +6,31 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
+async function deleteUploadedFiles(files: (string | null)[]) {
+  const uploadsDir = path.resolve(process.cwd(), "uploads");
+
+  for (const file of files) {
+    if (!file) continue;
+
+    const relativePath = file
+      .replace(/\\/g, "/")
+      .replace(/^\/?uploads\//, "");
+
+    const fullPath = path.resolve(uploadsDir, relativePath);
+
+    // Garante que o arquivo esteja dentro da pasta uploads.
+    if (!fullPath.startsWith(uploadsDir + path.sep)) continue;
+
+    try {
+      await fs.unlink(fullPath);
+    } catch (error: any) {
+      if (error.code !== "ENOENT") {
+        console.error("Erro ao excluir arquivo:", error);
+      }
+    }
+  }
+}
+
 /**
  * GET /api/users/me
  *
@@ -264,71 +289,101 @@ export async function deleteMe(
   req: AuthenticatedRequest,
   res: Response
 ): Promise<void> {
-  // Obtém o ID disponibilizado pelo middleware.
   const userId = req.user?.id;
+  const { password } = req.body;
 
   if (!userId) {
-    res.status(401).json({
-      message: "Usuário não autenticado",
-    });
+    res.status(401).json({ message: "Usuário não autenticado" });
+    return;
+  }
+
+  if (typeof password !== "string" || !password) {
+    res.status(400).json({ message: "Informe sua senha para confirmar a exclusão" });
     return;
   }
 
   try {
-    // Remove somente a conta do usuário autenticado.
-    const result = db.prepare(
-      "DELETE FROM users WHERE id = ?"
-    ).run(userId);
+    const user = db.prepare(`
+      SELECT password_hash AS passwordHash,
+             profile_photo AS profilePhoto
+      FROM users
+      WHERE id = ?
+    `).get(userId) as any;
 
-    // Verifica se algum registro foi realmente excluído.
-    if (result.changes === 0) {
-      res.status(404).json({
-        message: "Usuário não encontrado",
-      });
+    if (!user) {
+      res.status(404).json({ message: "Usuário não encontrado" });
       return;
     }
 
-    // 204 indica sucesso sem corpo na resposta.
-    res.status(204).send();
-  } catch (error) {
-    console.error("Erro ao excluir a própria conta");
+    const validPassword = await bcrypt.compare(password, user.passwordHash);
 
-    res.status(500).json({
-      message: "Erro interno do servidor",
+    if (!validPassword) {
+      res.status(401).json({ message: "Senha incorreta" });
+      return;
+    }
+
+    const posts = db.prepare(`
+      SELECT image_path AS imagePath
+      FROM posts
+      WHERE user_id = ?
+    `).all(userId) as any[];
+
+    const files = [
+      user.profilePhoto,
+      ...posts.map(post => post.imagePath)
+    ];
+
+    db.prepare("DELETE FROM users WHERE id = ?").run(userId);
+
+    await deleteUploadedFiles(files);
+
+    res.status(200).json({
+      message: "Conta excluída com sucesso"
     });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: "Erro ao excluir conta" });
   }
 }
 
 /**
  * Lista todos os usuários cadastrados.
- *
- * A autorização será realizada pelo adminMiddleware
- * antes da execução desta função.
  */
 export async function listUsers(
   req: Request,
   res: Response
 ): Promise<void> {
   try {
-    // Consulta todos os usuários.
-    // Não selecionamos password_hash por segurança.
-    const users = db.prepare(
-      `SELECT id, name, email, role, created_at, updated_at
-       FROM users
-       ORDER BY id ASC`
-    ).all();
+    const users = db.prepare(`
+      SELECT
+        id,
+        first_name AS firstName,
+        last_name AS lastName,
+        username,
+        email,
+        role,
+        bio,
+        profile_photo AS profilePhoto,
+        neurodivergent,
+        created_at AS createdAt,
+        updated_at AS updatedAt
+      FROM users
+      ORDER BY id ASC
+    `).all();
 
-    // Retorna a lista em formato JSON.
-    res.status(200).json(users);
+    res.status(200).json({
+      total: users.length,
+      users
+    });
 
   } catch (error) {
-    // Não expõe detalhes internos do banco de dados.
+    console.error(error);
+
     res.status(500).json({
-      message: 'Erro ao listar usuários'
+      message: "Erro ao listar usuários"
     });
   }
 }
-
 
 /**
  * Consulta o perfil de um usuário pelo identificador.
@@ -490,42 +545,95 @@ export async function updateUserById(
  * O administrador pode excluir contas de terceiros.
  */
 export async function deleteUserById(
-  req: Request,
+  req: AuthenticatedRequest,
   res: Response
 ): Promise<void> {
-  try {
-    const id = Number(req.params.id);
+  const adminId = req.user?.id;
+  const targetId = Number(req.params.id);
+  const { password } = req.body;
 
-    // Valida o identificador informado.
-    if (!Number.isSafeInteger(id) || id <= 0) {
-      res.status(400).json({
-        message: 'ID inválido'
-      });
-      return;
-    }
+  if (!adminId) {
+    res.status(401).json({ message: "Usuário não autenticado" });
+    return;
+  }
 
-    // Verifica se o usuário existe antes de excluir.
-    const user = db.prepare(
-      'SELECT id FROM users WHERE id = ?'
-    ).get(id);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    res.status(400).json({ message: "ID de usuário inválido" });
+    return;
+  }
 
-    if (!user) {
-      res.status(404).json({
-        message: 'Usuário não encontrado'
-      });
-      return;
-    }
-
-    // Exclui o registro correspondente ao ID.
-    db.prepare('DELETE FROM users WHERE id = ?').run(id);
-
-    // HTTP 204 indica sucesso sem conteúdo de resposta.
-    res.status(204).send();
-
-  } catch (error) {
-    res.status(500).json({
-      message: 'Erro ao excluir usuário'
+  if (targetId === adminId) {
+    res.status(403).json({
+      message: "Você não pode excluir sua própria conta pela área administrativa"
     });
+    return;
+  }
+
+  if (typeof password !== "string" || !password) {
+    res.status(400).json({
+      message: "Informe sua senha para confirmar a exclusão"
+    });
+    return;
+  }
+
+  try {
+    const admin = db.prepare(`
+      SELECT password_hash AS passwordHash
+      FROM users
+      WHERE id = ? AND role = 'admin'
+    `).get(adminId) as any;
+
+    if (!admin) {
+      res.status(403).json({ message: "Acesso negado" });
+      return;
+    }
+
+    const validPassword = await bcrypt.compare(password, admin.passwordHash);
+
+    if (!validPassword) {
+      res.status(401).json({ message: "Senha incorreta" });
+      return;
+    }
+
+    const target = db.prepare(`
+      SELECT id, role, profile_photo AS profilePhoto
+      FROM users
+      WHERE id = ?
+    `).get(targetId) as any;
+
+    if (!target) {
+      res.status(404).json({ message: "Usuário não encontrado" });
+      return;
+    }
+
+    if (target.role === "admin") {
+      res.status(403).json({
+        message: "Administradores não podem excluir contas de outros administradores"
+      });
+      return;
+    }
+
+    const posts = db.prepare(`
+      SELECT image_path AS imagePath
+      FROM posts
+      WHERE user_id = ?
+    `).all(targetId) as any[];
+
+    const files = [
+      target.profilePhoto,
+      ...posts.map(post => post.imagePath)
+    ];
+
+    db.prepare("DELETE FROM users WHERE id = ?").run(targetId);
+
+    await deleteUploadedFiles(files);
+
+    res.status(200).json({
+      message: "Conta excluída com sucesso"
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ message: "Erro ao excluir conta" });
   }
 }
 
@@ -584,7 +692,7 @@ export async function uploadProfilePhoto(
 
   const extension = isJpeg ? ".jpg" : isPng ? ".png" : ".webp";
 
-  const uploadDirectory = path.resolve(__dirname, "../../uploads");
+  const uploadDirectory = path.resolve(process.cwd(), "uploads");
   const filename = `${randomUUID()}${extension}`;
   const filePath = path.join(uploadDirectory, filename);
   const photoUrl = `/uploads/${filename}`;
@@ -684,7 +792,7 @@ export async function deleteProfilePhoto(
 
     // Remove o arquivo armazenado, se pertencer à pasta de uploads.
     if (user.profile_photo.startsWith("/uploads/")) {
-      const uploadDirectory = path.resolve(__dirname, "../../uploads");
+      const uploadDirectory = path.resolve(process.cwd(), "uploads");
       const filename = path.basename(user.profile_photo);
       const filePath = path.join(uploadDirectory, filename);
 

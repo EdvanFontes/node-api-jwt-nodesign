@@ -7,6 +7,8 @@ import { authMiddleware } from "../middlewares/authMiddleware";
 // Middleware de autorização da Etapa 7.
 import { adminMiddleware } from '../middlewares/adminMiddleware';
 
+import { profilePhotoUpload } from "../middlewares/uploadMiddleware";
+
 // Importa os controllers das operações da própria conta.
 import {
   getMe,
@@ -15,7 +17,9 @@ import {
   listUsers,
   getUserById,
   updateUserById,
-  deleteUserById
+  deleteUserById,
+  uploadProfilePhoto,
+  deleteProfilePhoto
 } from "../controllers/userController";
 
 const router = Router();
@@ -28,6 +32,21 @@ router.put("/me", authMiddleware, updateMe);
 
 // DELETE: exclui a conta do usuário autenticado.
 router.delete("/me", authMiddleware, deleteMe);
+
+// Envia ou substitui a foto de perfil.
+router.post(
+  "/me/photo",
+  authMiddleware,
+  profilePhotoUpload,
+  uploadProfilePhoto
+);
+
+// Remove a foto de perfil.
+router.delete(
+  "/me/photo",
+  authMiddleware,
+  deleteProfilePhoto
+);
 
 /*
  * ROTAS ADMINISTRATIVAS
