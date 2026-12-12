@@ -15,6 +15,7 @@ import {
   updateMe,
   deleteMe,
   listUsers,
+  searchUsers,
   getUserById,
   updateUserById,
   deleteUserById,
@@ -63,6 +64,8 @@ router.get(
   adminMiddleware,
   listUsers
 );
+
+router.get("/search", authMiddleware, searchUsers);
 
 // Consulta o perfil de qualquer usuário autenticado pelo ID.
 router.get(

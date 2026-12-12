@@ -385,6 +385,68 @@ export async function listUsers(
   }
 }
 
+
+/**
+ * GET /api/users/search?username=...
+ *
+ * Pesquisa usuários pelo username,
+ * sem retornar a própria conta.
+ */
+export async function searchUsers(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const userId = req.user?.id;
+  const username = req.query.username;
+
+  if (!userId) {
+    res.status(401).json({
+      message: "Usuário não autenticado"
+    });
+    return;
+  }
+
+  if (typeof username !== "string" || !username.trim()) {
+    res.status(400).json({
+      message: "Informe um username para pesquisar"
+    });
+    return;
+  }
+
+  try {
+    // Aceita a pesquisa com ou sem @.
+    const termo = username.trim().replace(/^@/, "");
+
+    // Escapa caracteres especiais da pesquisa.
+    const busca = termo.replace(/[\\%_]/g, "\\$&");
+
+    const users = db.prepare(`
+      SELECT
+        id,
+        username,
+        profile_photo AS profilePhoto
+      FROM users
+      WHERE id != ?
+        AND username LIKE ? ESCAPE '\\'
+      ORDER BY username ASC
+      LIMIT 20
+    `).all(userId, `%${busca}%`);
+
+    res.status(200).json({
+      total: users.length,
+      users
+    });
+
+  } catch (error) {
+    console.error("Erro ao pesquisar usuários:", error);
+
+    res.status(500).json({
+      message: "Erro ao pesquisar usuários"
+    });
+  }
+}
+
+
 /**
  * Consulta o perfil de um usuário pelo identificador.
  *
