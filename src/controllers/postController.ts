@@ -40,9 +40,9 @@ export async function createPost(
     return;
   }
 
-  if (caption.length > 4000) {
+  if (caption.length > 40) {
     res.status(400).json({
-      message: "A legenda não pode ultrapassar 4000 caracteres",
+      message: "A legenda não pode ultrapassar 40 caracteres",
     });
     return;
   }
@@ -164,6 +164,61 @@ export async function listPosts(
 
     res.status(500).json({
       message: "Erro ao listar publicações",
+    });
+  }
+}
+
+
+/**
+ * GET /api/posts/:id
+ *
+ * Busca uma publicação específica pelo ID.
+ */
+export function getPostById(
+  req: AuthenticatedRequest,
+  res: Response
+): void {
+  try {
+    const id = Number(req.params.id);
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({
+        message: "ID da publicação inválido",
+      });
+      return;
+    }
+
+    const post = db.prepare(`
+      SELECT
+        posts.id,
+        posts.user_id AS userId,
+        users.first_name AS firstName,
+        users.last_name AS lastName,
+        users.username,
+        users.profile_photo AS profilePhoto,
+        posts.image_path AS image,
+        posts.caption,
+        posts.created_at AS createdAt
+      FROM posts
+      INNER JOIN users ON users.id = posts.user_id
+      WHERE posts.id = ?
+    `).get(id);
+
+    if (!post) {
+      res.status(404).json({
+        message: "Publicação não encontrada",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      post,
+    });
+  } catch (error) {
+    console.error("Erro ao buscar publicação:", error);
+
+    res.status(500).json({
+      message: "Erro ao buscar publicação",
     });
   }
 }

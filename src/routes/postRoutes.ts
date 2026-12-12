@@ -5,6 +5,7 @@ import { postPhotoUpload } from "../middlewares/uploadMiddleware";
 import {
   createPost,
   listPosts,
+  getPostById,
 } from "../controllers/postController";
 
 const router = Router();
@@ -14,5 +15,8 @@ router.post("/", authMiddleware, postPhotoUpload, createPost);
 
 // Listar publicações.
 router.get("/", authMiddleware, listPosts);
+
+// Buscar uma publicação específica.
+router.get("/:id", authMiddleware, getPostById);
 
 export default router;

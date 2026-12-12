@@ -179,14 +179,63 @@ export async function listPostLikes(
     `).all(postId);
 
     res.status(200).json({
-      total: likes.length,
-      likes,
-    });
+  total: likes.length,
+  likes,
+  likedByMe: likes.some((like: any) => like.id === req.user?.id),
+});
   } catch (error) {
     console.error("Erro ao listar curtidas:", error);
 
     res.status(500).json({
       message: "Erro ao listar curtidas",
+    });
+  }
+}
+/**
+ * GET /api/likes/me
+ *
+ * Lista as publicações curtidas pelo usuário autenticado.
+ */
+export async function listMyLikedPosts(
+  req: AuthenticatedRequest,
+  res: Response
+): Promise<void> {
+  const userId = req.user?.id;
+
+  if (!userId) {
+    res.status(401).json({
+      message: "Usuário não autenticado",
+    });
+    return;
+  }
+
+  try {
+    const posts = db.prepare(`
+      SELECT
+        posts.id,
+        posts.user_id AS userId,
+        users.first_name AS firstName,
+        users.last_name AS lastName,
+        users.username,
+        users.profile_photo AS profilePhoto,
+        posts.image_path AS image,
+        posts.caption,
+        posts.created_at AS createdAt
+      FROM likes
+      INNER JOIN posts ON posts.id = likes.post_id
+      INNER JOIN users ON users.id = posts.user_id
+      WHERE likes.user_id = ?
+      ORDER BY posts.created_at DESC, posts.id DESC
+    `).all(userId);
+
+    res.status(200).json({
+      posts,
+    });
+  } catch (error) {
+    console.error("Erro ao listar publicações curtidas:", error);
+
+    res.status(500).json({
+      message: "Erro ao listar publicações curtidas",
     });
   }
 }
