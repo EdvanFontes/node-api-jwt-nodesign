@@ -178,6 +178,14 @@ db.exec(`
       ON DELETE SET NULL
   );
 
+    CREATE TABLE IF NOT EXISTS account_deletions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    admin_id INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+
   -- Índices para facilitar consultas frequentes.
 
   CREATE INDEX IF NOT EXISTS idx_posts_user_id
@@ -250,5 +258,15 @@ console.table(userColumns);
 const result = db.prepare(
   "SELECT COUNT(*) AS total FROM users"
 ).get() as { total: number };
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS account_deletions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    admin_id INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+`);
 
 console.log("Total de usuários:", result.total);

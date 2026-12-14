@@ -1,55 +1,139 @@
-import 'dotenv/config';
-import database from './database';
 
-// Obtém o e-mail informado no terminal.
-// Exemplo: npx tsx src/database/createAdmin.ts admin@email.com
-const email = process.argv[2];
+import 'dotenv/config';
+import bcrypt from 'bcrypt';
+import database from './database';
+import readline from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
+
+const SALT_ROUNDS = 10;
+
+// Solicita uma senha sem exibi-la no terminal.
+function askPassword(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!input.isTTY) {
+      reject(new Error('Execute pelo terminal interativo do VS Code.'));
+      return;
+    }
+
+    output.write('Senha (mínimo 8 caracteres): ');
+    input.setRawMode(true);
+    input.resume();
+    input.setEncoding('utf8');
+
+    let password = '';
+
+    const onData = (key: string) => {
+      if (key === '\u0003') {
+        input.setRawMode(false);
+        input.pause();
+        input.removeListener('data', onData);
+        output.write('\n');
+        reject(new Error('Operação cancelada.'));
+        return;
+      }
+
+      if (key === '\r' || key === '\n') {
+        input.setRawMode(false);
+        input.pause();
+        input.removeListener('data', onData);
+        output.write('\n');
+        resolve(password);
+        return;
+      }
+
+      if (key === '\u007f' || key === '\b') {
+        password = password.slice(0, -1);
+        return;
+      }
+
+      if (key >= ' ') {
+        password += key;
+      }
+    };
+
+    input.on('data', onData);
+  });
+}
 
 async function createAdmin() {
-  // Impede a execução sem um e-mail.
-  if (!email) {
-    console.error('Informe o e-mail do usuário.');
-    process.exitCode = 1;
-    return;
-  }
+  let terminal: ReturnType<typeof readline.createInterface> | undefined;
 
   try {
-    // Procura uma conta previamente cadastrada.
-    // O parâmetro ? evita SQL Injection.
-    const user = database
-      .prepare('SELECT id, email, role FROM users WHERE email = ?')
-      .get(email) as { id: number; email: string; role: string } | undefined;
+    terminal = readline.createInterface({ input, output });
 
-    if (!user) {
-      console.error('Usuário não encontrado.');
+    console.log('\n=== CRIAR ADMINISTRADOR DO AQUIETAR ===\n');
+
+    const firstName = (await terminal.question('Nome: ')).trim();
+    const lastName = (await terminal.question('Sobrenome: ')).trim();
+    const username = (await terminal.question('Username: '))
+      .trim()
+      .toLowerCase();
+    const email = (await terminal.question('E-mail: '))
+      .trim()
+      .toLowerCase();
+
+    terminal.close();
+    terminal = undefined;
+
+    const password = await askPassword();
+
+    if (!firstName || !lastName || !username || !email) {
+      console.error('Todos os campos são obrigatórios.');
       process.exitCode = 1;
       return;
     }
 
-    // Evita realizar uma atualização desnecessária.
-    if (user.role === 'admin') {
-      console.log('Este usuário já é administrador.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      console.error('E-mail inválido.');
+      process.exitCode = 1;
       return;
     }
 
-    // Altera somente o papel da conta existente.
-    database
-      .prepare(
-        `UPDATE users
-         SET role = 'admin', updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?`
-      )
-      .run(user.id);
+    if (password.length < 8) {
+      console.error('A senha deve ter pelo menos 8 caracteres.');
+      process.exitCode = 1;
+      return;
+    }
 
-    console.log('Administrador configurado com sucesso.');
+    const existingUser = database.prepare(`
+      SELECT id FROM users
+      WHERE username = ? COLLATE NOCASE
+         OR email = ? COLLATE NOCASE
+    `).get(username, email);
+
+    if (existingUser) {
+      console.error('Username ou e-mail já cadastrado. Nenhuma alteração foi feita.');
+      process.exitCode = 1;
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
+
+    database.prepare(`
+      INSERT INTO users (
+        first_name,
+        last_name,
+        username,
+        email,
+        password_hash,
+        role
+      )
+      VALUES (?, ?, ?, ?, ?, 'admin')
+    `).run(firstName, lastName, username, email, passwordHash);
+
+    console.log('\nAdministrador criado com sucesso!');
+    console.log(`Nome: ${firstName} ${lastName}`);
+    console.log(`Username: ${username}`);
+    console.log(`E-mail: ${email}`);
+    console.log('Permissão: admin');
+
   } catch (error) {
-    // Não exibimos detalhes internos do banco ao usuário da API.
-    console.error('Erro ao configurar administrador.');
+    console.error('\nErro ao criar administrador:', error);
     process.exitCode = 1;
+  } finally {
+    terminal?.close();
+    await database.close();
   }
 }
 
-// Executa o script e fecha a conexão ao terminar.
-createAdmin().finally(async () => {
-  await database.close();
-});
+createAdmin();

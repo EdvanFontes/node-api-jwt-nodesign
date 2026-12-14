@@ -602,9 +602,8 @@ export async function updateUserById(
 }
 
 /**
- * Exclui um usuário pelo identificador.
- *
- * O administrador pode excluir contas de terceiros.
+ * Exclui um usuário pelo identificador,
+ * salvando o motivo da exclusão no histórico.
  */
 export async function deleteUserById(
   req: AuthenticatedRequest,
@@ -612,7 +611,7 @@ export async function deleteUserById(
 ): Promise<void> {
   const adminId = req.user?.id;
   const targetId = Number(req.params.id);
-  const { password } = req.body;
+  const { password, message } = req.body;
 
   if (!adminId) {
     res.status(401).json({ message: "Usuário não autenticado" });
@@ -638,6 +637,13 @@ export async function deleteUserById(
     return;
   }
 
+  if (typeof message !== "string" || !message.trim()) {
+    res.status(400).json({
+      message: "Informe o motivo da exclusão"
+    });
+    return;
+  }
+
   try {
     const admin = db.prepare(`
       SELECT password_hash AS passwordHash
@@ -658,7 +664,7 @@ export async function deleteUserById(
     }
 
     const target = db.prepare(`
-      SELECT id, role, profile_photo AS profilePhoto
+      SELECT id, username, role, profile_photo AS profilePhoto
       FROM users
       WHERE id = ?
     `).get(targetId) as any;
@@ -686,19 +692,33 @@ export async function deleteUserById(
       ...posts.map(post => post.imagePath)
     ];
 
-    db.prepare("DELETE FROM users WHERE id = ?").run(targetId);
+    db.exec("BEGIN TRANSACTION");
+
+    try {
+      db.prepare(`
+        INSERT INTO account_deletions (username, admin_id, message)
+        VALUES (?, ?, ?)
+      `).run(target.username, adminId, message.trim());
+
+      db.prepare("DELETE FROM users WHERE id = ?").run(targetId);
+
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
 
     await deleteUploadedFiles(files);
 
     res.status(200).json({
       message: "Conta excluída com sucesso"
     });
+
   } catch (error) {
     console.error(error);
     res.status(500).json({ message: "Erro ao excluir conta" });
   }
 }
-
 
 /**
  * POST /api/users/me/photo

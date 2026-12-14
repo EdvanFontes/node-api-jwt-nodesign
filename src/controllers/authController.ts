@@ -10,7 +10,6 @@ const SALT_ROUNDS = 10;
 /**
  * Realiza o cadastro público de um usuário.
  *
- * Recebe nome, sobrenome, username, e-mail e senha.
  * Todo cadastro público recebe automaticamente o papel "user".
  */
 export async function register(
@@ -92,8 +91,7 @@ export async function register(
       SALT_ROUNDS
     );
 
-    // 7. Cadastra o usuário.
-    // O papel é definido exclusivamente pelo backend.
+    // 7. Cadastra o usuário como user.
     const result = db.prepare(`
       INSERT INTO users (
         first_name,
@@ -127,7 +125,6 @@ export async function register(
     });
 
   } catch (error) {
-    // Trata conflitos de cadastro.
     if (
       error instanceof Error &&
       error.message.includes("UNIQUE constraint failed")
@@ -150,6 +147,7 @@ export async function register(
 type LoginUser = {
   id: number;
   password_hash: string;
+  role: "user" | "admin";
 };
 
 /**
@@ -199,7 +197,7 @@ export async function login(
 
   // 4. Busca o usuário por username ou e-mail.
   const sql = `
-    SELECT id, password_hash
+    SELECT id, password_hash, role
     FROM users
     WHERE username = ? COLLATE NOCASE
        OR email = ? COLLATE NOCASE
@@ -260,10 +258,14 @@ export async function login(
       options
     );
 
-    // 10. Retorna o token.
+    // 10. Retorna o token e o papel da conta.
     res.status(200).json({
       message: "Login realizado com sucesso.",
-      token
+      token,
+      user: {
+        id: user.id,
+        role: user.role
+      }
     });
 
   } catch {

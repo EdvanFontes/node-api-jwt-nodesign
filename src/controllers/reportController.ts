@@ -92,3 +92,43 @@ export function listReports(req: Request, res: Response): void {
     });
   }
 }
+
+// Busca uma denúncia específica pelo ID (somente administradores).
+export function getReportById(req: Request, res: Response): void {
+  try {
+    const reportId = Number(req.params.id);
+
+    if (!Number.isInteger(reportId) || reportId <= 0) {
+      res.status(400).json({
+        message: "ID da denúncia inválido"
+      });
+      return;
+    }
+
+    const report = db.prepare(`
+      SELECT
+        id,
+        reporter_id AS reporterId,
+        reporter_username AS reporterUsername,
+        reporter_name AS reporterName,
+        content,
+        created_at AS createdAt
+      FROM reports
+      WHERE id = ?
+    `).get(reportId);
+
+    if (!report) {
+      res.status(404).json({
+        message: "Denúncia não encontrada"
+      });
+      return;
+    }
+
+    res.status(200).json({ report });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({
+      message: "Erro ao buscar denúncia"
+    });
+  }
+}

@@ -3,7 +3,8 @@ import { authMiddleware } from "../middlewares/authMiddleware";
 import { adminMiddleware } from "../middlewares/adminMiddleware";
 import {
   createReport,
-  listReports
+  listReports,
+  getReportById
 } from "../controllers/reportController";
 
 const router = Router();
@@ -13,5 +14,8 @@ router.post("/", authMiddleware, createReport);
 
 // Lista denúncias (somente administradores).
 router.get("/", authMiddleware, adminMiddleware, listReports);
+
+// Busca uma denúncia específica (somente administradores).
+router.get("/:id", authMiddleware, adminMiddleware, getReportById);
 
 export default router;
